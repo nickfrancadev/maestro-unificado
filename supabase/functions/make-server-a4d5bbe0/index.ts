@@ -3234,6 +3234,7 @@ REGRAS CRÍTICAS:
 - Idioma: português do Brasil, salvo se o tom de voz pedir explicitamente outro idioma.
 - NÃO use emojis salvo se o client_voice pedir.
 - NÃO invente dados (números, prêmios, citações). Use só o que está no brief.
+- A empresa-alvo NUNCA é sujeito de verbos de entrega ou benefício (transforma, entrega, oferece, ajuda, acelera, garante, simplifica…). Quem faz é o anunciante; a empresa-alvo recebe, tem o problema ou é convidada. Errado: "<alvo> transforma contas em resultados". Certo: "Para o time da <alvo>: …" ou "<alvo>, transforme …".
 - NÃO sugira parceria, endosso, patrocínio ou qualquer relação comercial entre o anunciante e a empresa-alvo. A empresa-alvo é o PÚBLICO do anúncio, não uma aliada. Proibido: "parceria", "parceiro", "partner", "em parceria com", "apoiado por" e co-branding como "Anunciante + Empresa" ou "Anunciante x Empresa".
 - ${isTemplate
       ? "Escreva para a variável {{company.name}} literalmente, sem trocar por um nome. A única outra variável aceita é {{company.industry}}."
@@ -3294,6 +3295,19 @@ Gere headline e bodyText para este anúncio.`;
 // (`overlaySvg.ts`) e rasteriza com resvg.
 
 const GEMINI_COMPOSE_MODEL = "gemini-3.1-flash-image-preview";
+
+// Qualidade da imagem → modelo. A tela mostra Rascunho/Padrão/Alta com o preço
+// em créditos; o modelo de cada nível vem de variável de ambiente, para trocar
+// de modelo sem mexer no preço que o cliente vê. O prompt é o mesmo nos três.
+type ImageQuality = "low" | "medium" | "high";
+const IMAGE_MODEL_BY_QUALITY: Record<ImageQuality, string> = {
+  low: Deno.env.get("LINKEDIN_ADS_IMAGE_MODEL_LOW") || "gemini-2.5-flash-image",
+  medium: Deno.env.get("LINKEDIN_ADS_IMAGE_MODEL_MEDIUM") || GEMINI_COMPOSE_MODEL,
+  high: Deno.env.get("LINKEDIN_ADS_IMAGE_MODEL_HIGH") || "gemini-3-pro-image-preview",
+};
+function parseQuality(v: unknown): ImageQuality {
+  return v === "low" || v === "high" ? v : "medium";
+}
 
 async function fetchAsBase64(url: string): Promise<{ base64: string; mime: string } | null> {
   try {
@@ -3391,13 +3405,14 @@ async function saveImageToStorage(
 async function callGeminiImageCompose(
   prompt: string,
   refImages: Array<{ base64: string; mime: string }>,
+  model: string = GEMINI_COMPOSE_MODEL,
 ): Promise<{ base64: string; mime: string }> {
   if (!GEMINI_KEY) throw new Error("GEMINI_API_KEY não configurada no servidor");
   const parts: any[] = [{ text: prompt }];
   for (const img of refImages) {
     parts.push({ inlineData: { data: img.base64, mimeType: img.mime } });
   }
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_COMPOSE_MODEL}:generateContent?key=${GEMINI_KEY}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3462,7 +3477,9 @@ async function normalizeBaseImage(
 
 app.post("/make-server-a4d5bbe0/ai/generate-base-image", async (c) => {
   try {
-    const { mode, client_brand_context, prompt_brief, baked_texts, format: rawFormat } = await c.req.json();
+    const { mode, client_brand_context, prompt_brief, baked_texts, format: rawFormat, quality: rawQuality } = await c.req.json();
+    const quality = parseQuality(rawQuality);
+    const model = IMAGE_MODEL_BY_QUALITY[quality];
     const format: AdFormat = rawFormat === "square" ? "square" : "banner";
     const styleMode: "photo_ai" | "graphic_ai" = mode === "photo_ai" ? "photo_ai" : "graphic_ai";
 
@@ -3497,7 +3514,7 @@ ${prompt_brief ? `Specific direction for this image: ${prompt_brief}` : ""}
 
 ${styleDirective}`;
 
-    const generated = await callGeminiImageCompose(prompt, []);
+    const generated = await callGeminiImageCompose(prompt, [], model);
 
     const binaryStr = atob(generated.base64);
     const raw = new Uint8Array(binaryStr.length);
@@ -3515,6 +3532,7 @@ ${styleDirective}`;
     return c.json({
       success: true, url: stored.url, path: stored.path, filename: stored.filename, mode: styleMode,
       width: normalized.width, height: normalized.height,
+      quality, model,
     });
   } catch (err: any) {
     console.log("[Generate Base Image] Erro:", err.message);

@@ -100,6 +100,19 @@ export function impliesPartnership(text: string, targetName?: string): boolean {
   return joined.test(text);
 }
 
+// A empresa-alvo é o PÚBLICO: nunca é ela quem entrega o que o anunciante
+// vende. Pega "iFood transforma contas enterprise em resultados" (QA em dev,
+// 13/12/2026), em que a IA pôs o alvo como sujeito do verbo do anunciante.
+const PROVIDER_VERBS = 'transforma|entrega|oferece|ajuda|acelera|garante|potencializa|simplifica|automatiza|impulsiona|revoluciona|otimiza|apresenta|lança|resolve|conecta|traz';
+
+export function targetAsProvider(text: string, targetName?: string): boolean {
+  const name = (targetName || '').trim();
+  if (!name) return false;
+  const t = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`${t}\\s+(?:já\\s+|agora\\s+|também\\s+)?(?:${PROVIDER_VERBS})(?![\\wà-ú])`, 'i');
+  return re.test(text);
+}
+
 const TEMPLATE_VARS = new Set(['company.name', 'company.industry']);
 
 export function unsupportedMacro(text: string, allowTemplateVars: boolean): string | null {
@@ -127,6 +140,7 @@ export function copyProblems(
   const both = `${headline}\n${bodyText}`;
   if (looksLikeModelChatter(both)) problems.push('a resposta é uma mensagem da IA, não um anúncio');
   if (impliesPartnership(both, opts.targetName)) problems.push('o texto sugere parceria ou endosso com a empresa-alvo');
+  if (targetAsProvider(both, opts.targetName)) problems.push('o texto põe a empresa-alvo como quem oferece a solução; ela é o público do anúncio');
   const macro = unsupportedMacro(both, opts.allowTemplateVars);
   if (macro) problems.push(`o texto usa uma variável que a publicação não preenche (${macro})`);
   return problems;
@@ -261,7 +275,9 @@ export async function generateBaseImage(input: {
   prompt_brief?: string;
   format?: 'square' | 'banner';
   baked_texts?: { destaque?: string; complementar?: string };
-}): Promise<{ success: boolean; url: string; filename: string; width?: number; height?: number }> {
+  /** Rascunho, Padrão ou Alta: o servidor escolhe o modelo por ela. */
+  quality?: 'low' | 'medium' | 'high';
+}): Promise<{ success: boolean; url: string; filename: string; width?: number; height?: number; quality?: string; model?: string }> {
   const res = await fetch(`${SERVER_BASE}/ai/generate-base-image`, {
     method: 'POST',
     headers: headers(),

@@ -1,5 +1,6 @@
 // Shared types for the Campaign Wizard flow
 import type { BrandKit } from './brandKit';
+import type { ImageQuality } from '@/lib/credits';
 import { createDefaultBrandKit } from './brandKit';
 import type { OverlayLayout, AdFormat } from './overlayLayout';
 import { createDefaultOverlayLayout, withLayoutDefaults } from './overlayLayout';
@@ -243,6 +244,9 @@ export interface CreativeData {
   clientProductService: string;  // mock dropdown selection — wired to real source later
   clientAudienceMarket: string;
   clientPersona: string;
+  // Qualidade da imagem de IA (Rascunho/Padrão/Alta). Vale para as próximas
+  // gerações; as imagens já geradas não mudam. Ausente = Padrão.
+  imageQuality?: ImageQuality;
 }
 
 export function createDefaultCreativeData(): CreativeData {
@@ -321,6 +325,7 @@ export interface ObjectiveInfo {
   costLabel: string;
   /** Lances manuais que o LinkedIn aceita junto da otimização que o servidor envia. */
   manualBidding: ManualBidding[];
+  hidden?: boolean;
 }
 
 // Objetivo → tipo + cobrança. UMA fonte para tela e servidor:
@@ -335,6 +340,7 @@ export const OBJECTIVE_MAP: Record<string, ObjectiveInfo> = Object.fromEntries(
     description: o.description,
     costLabel: o.costLabel,
     manualBidding: o.manualBidding,
+    hidden: o.hidden,
   }]),
 );
 

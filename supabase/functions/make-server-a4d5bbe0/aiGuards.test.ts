@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   copyProblems,
   impliesPartnership,
+  targetAsProvider,
   looksLikeModelChatter,
   unsupportedMacro,
   sanitizeBrandBrief,
@@ -113,5 +114,21 @@ describe('imageDimensions / needsImageNormalization', () => {
     expect(needsImageNormalization(null, { w: 1200, h: 628 })).toBe(true);
     expect(needsImageNormalization({ width: 1200, height: 628 }, { w: 1200, h: 628 })).toBe(false);
     expect(needsImageNormalization({ width: 2048, height: 2048 }, { w: 1200, h: 1200 })).toBe(false);
+  });
+});
+
+describe('targetAsProvider — a empresa-alvo é o público, não quem vende', () => {
+  const opts = { targetName: 'iFood', allowTemplateVars: false };
+  it('barra o alvo como sujeito do verbo do anunciante (QA dev 13/12)', () => {
+    expect(copyProblems({ headline: 'iFood transforma contas enterprise em resultados mensuráveis', bodyText: 'Saiba mais.' }, opts))
+      .toContain('o texto põe a empresa-alvo como quem oferece a solução; ela é o público do anúncio');
+    expect(targetAsProvider('O iFood agora entrega ABM conta a conta', 'iFood')).toBe(true);
+    expect(targetAsProvider('{{company.name}} acelera o pipeline', '{{company.name}}')).toBe(true);
+  });
+  it('aceita o alvo como público', () => {
+    expect(targetAsProvider('Para o time do iFood: menos retrabalho', 'iFood')).toBe(false);
+    expect(targetAsProvider('iFood, transforme sua carteira enterprise', 'iFood')).toBe(false);
+    expect(targetAsProvider('Times do iFood estão fechando contratos maiores', 'iFood')).toBe(false);
+    expect(targetAsProvider('iFood transformação digital', 'iFood')).toBe(false);
   });
 });

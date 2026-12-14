@@ -180,7 +180,11 @@ export function ConfigStep({ config, onChange, linkedinStatus, adSetCount = 0, s
           </div>
 
           <div className="space-y-2">
-            {Object.entries(OBJECTIVE_MAP).map(([key, obj]) => (
+            {Object.entries(OBJECTIVE_MAP)
+              // Objetivo escondido continua visível num rascunho que já o usa,
+              // para a pessoa ver o que está marcado e poder trocar.
+              .filter(([key, obj]) => !obj.hidden || config.objective === key)
+              .map(([key, obj]) => (
               <label
                 key={key}
                 className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-all ${

@@ -28,6 +28,7 @@ import {
   RectangleHorizontal,
   Copy, AlignLeft, AlignCenter, AlignRight,
   Trash2,
+  Coins,
 } from 'lucide-react';
 import { TargetAccount } from './types';
 import type { CreativeData, BrandBrief, CompanyCreativeOverride, ImageMode, AdFormat, ResolvedImageConfig } from './types';
@@ -54,7 +55,7 @@ import { CompanyAvatar, resolveCompanyLogoUrl } from './CompanyAvatar';
 import { createDefaultBrandKit } from './brandKit';
 import { artStatus, artIssue, composedPatch } from './composition';
 import { crossCompanyMentions, creativeTextsFor, crossMentionIssue } from './crossMention';
-import { ctaLabel } from '../labels';
+import { ctaLabel, plural } from '../labels';
 import type { TargetingData, FacetItem } from './SegmentationStep';
 import { uploadCreativeImageToStorage } from '@/lib/linkedin';
 import {
@@ -69,6 +70,11 @@ import {
   sanitizeBrandBrief,
   joinPt,
 } from '@/lib/ai';
+import {
+  useCredits, available as creditsAvailable, withCredits, InsufficientCreditsError,
+  IMAGE_QUALITY, QUALITY_ORDER, DEFAULT_QUALITY, TEXT_CREDITS, CONFIRM_ABOVE, WARN_AT,
+  PLANS, planUsage, formatCredits, type ImageQuality, type CreditEntry,
+} from '@/lib/credits';
 import { LandingPagePicker } from '@/app/landingPages/ads/LandingPagePicker';
 import { listPages, savePage } from '@/app/landingPages/store/repo';
 import type { LandingPage } from '@/app/landingPages/store/model';
@@ -330,6 +336,33 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
     onCreativeChange(next);
   };
 
+  // ----------------- Créditos de IA -----------------
+  // Texto e imagem gastam do mesmo saldo do dossiê e do ICP: franquia do plano
+  // primeiro, depois o comprado. Reserva antes, estorna se a geração falhar.
+  const credits = useCredits();
+  const balance = creditsAvailable(credits);
+  const quality: ImageQuality = creativeData?.imageQuality ?? DEFAULT_QUALITY;
+  const imageCredits = IMAGE_QUALITY[quality].credits;
+  const [creditShortfall, setCreditShortfall] = useState<{ required: number; available: number } | null>(null);
+  const [costConfirm, setCostConfirm] = useState<{ cost: number; proceed: () => void } | null>(null);
+  const goBuyCredits = () => navigate('/configuracoes/assinatura');
+  const charged = async <T,>(
+    cost: number,
+    entry: () => Pick<CreditEntry, 'action' | 'label' | 'meta'>,
+    run: () => Promise<T>,
+    fallback: T,
+  ): Promise<T> => {
+    try {
+      return await withCredits(cost, entry, run);
+    } catch (err) {
+      if (err instanceof InsufficientCreditsError) {
+        setCreditShortfall({ required: err.required, available: err.available });
+        return fallback;
+      }
+      throw err;
+    }
+  };
+
   // Detect whether the URL of the target being edited already points at a page
   // created in the Landing Pages product (path /p/{slug}) so the picker opens
   // pre-selected. Re-runs on target switch — a company can point somewhere
@@ -478,6 +511,8 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
   // O que falta para gerar, numa mensagem só, com um atalho para cada item.
   const [missingInputs, setMissingInputs] = useState<MissingInput[] | null>(null);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  // Resumo do "Gerar para todas": quantas saíram e quais falharam.
+  const [bulkSummary, setBulkSummary] = useState<{ total: number; failed: string[] } | null>(null);
   // Último texto que a IA escreveu por empresa — referência para saber se o
   // usuário mexeu no texto depois. Ref porque só é lido em handlers.
   const aiCopyRef = useRef<Record<string, { headline: string; bodyText: string }>>({});
@@ -530,7 +565,7 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
     }
   };
 
-  const generateCopyFor = async (company: FacetItem, brief?: BrandBrief): Promise<boolean> => {
+  const generateCopyForRaw = async (company: FacetItem, brief?: BrandBrief): Promise<boolean> => {
     const key = `copy:${company.id}`;
     setAiCopyLoading((s) => ({ ...s, [company.id]: true }));
     clearError(key);
@@ -594,7 +629,7 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
   // base belongs to that company alone (it overrode the prompt or the origin).
   // `retry` é o que "Tentar de novo" refaz — a geração da empresa inteira
   // quando a base foi pedida no meio dela.
-  const generateBaseImageFor = async (company?: FacetItem | null, retry?: () => void): Promise<string | null> => {
+  const generateBaseImageForRaw = async (company?: FacetItem | null, retry?: () => void): Promise<string | null> => {
     const key = `base:${company?.id ?? TEMPLATE_TARGET}`;
     setBaseImageLoading(true);
     clearError(key);
@@ -618,6 +653,7 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
         client_brand_context: data.brandKit.context,
         prompt_brief: cfg.basePrompt?.trim() || undefined,
         format: cfg.format,
+        quality: data.imageQuality ?? DEFAULT_QUALITY,
         ...(baked && (baked.destaque || baked.complementar) && {
           baked_texts: {
             ...(baked.destaque && { destaque: baked.destaque }),
@@ -649,7 +685,7 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
   // "most of the time" is not a contract we can ship without a safety net.
   const [templateCopyLoading, setTemplateCopyLoading] = useState(false);
 
-  const generateTemplateCopy = async (): Promise<boolean> => {
+  const generateTemplateCopyRaw = async (): Promise<boolean> => {
     const key = `copy:${TEMPLATE_TARGET}`;
     setTemplateCopyLoading(true);
     clearError(key);
@@ -783,15 +819,14 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
 
   // Single per-company image pipeline: ensure a base image exists (generating
   // one with IA if needed) and then compose the per-company overlay on top.
-  const generateImageFor = async (company: FacetItem): Promise<boolean> => {
-    const data = withImageDefaults(creativeDataRef.current);
-    const cfg = resolveImageConfig(data, company.id);
-    const overridden = overriddenImageFields(data, company.id);
-    // Whoever owns the settings owns the base: a company that customised the
-    // origin or the prompt gets its own canvas, otherwise we fill the shared
-    // campaign one so the other companies benefit from the same call. Com
-    // "Textos pela IA" os textos fazem parte da base, então mudar os textos
-    // (ou o próprio toggle) também pede uma base só desta empresa.
+  // Quem é dono das configurações é dono da base: a empresa que mudou a origem
+  // ou o prompt ganha a sua; as outras usam (e enchem) a base da campanha. Com
+  // "Textos pela IA" os textos fazem parte da base, então mudar os textos (ou o
+  // próprio toggle) também pede uma base só desta empresa. Usado para gerar e
+  // para calcular o custo antes do clique.
+  const imageGenerationFor = (data: CreativeData, companyId: string) => {
+    const cfg = resolveImageConfig(data, companyId);
+    const overridden = overriddenImageFields(data, companyId);
     const aiTextsOn = cfg.imageMode === 'ai' && !!cfg.aiTexts;
     const ownsBase = overridden.some((f) =>
       f === 'imageMode' || f === 'basePrompt' || f === 'baseImageUrl' || f === 'aiTexts'
@@ -800,7 +835,16 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
     // Base herdada do template quando a empresa tem configuração própria de IA
     // seria a imagem errada (prompt ou textos do template): gera a dela.
     const needsOwnBase = cfg.imageMode === 'ai' && ownsBase && !hasOwnBase;
-    if (!cfg.baseImageUrl || needsOwnBase) {
+    const needsBase = !cfg.baseImageUrl || needsOwnBase;
+    return { cfg, ownsBase, needsBase, generatesBase: needsBase && cfg.imageMode === 'ai' };
+  };
+
+  // Single per-company image pipeline: ensure a base image exists (generating
+  // one with IA if needed) and then compose the per-company overlay on top.
+  const generateImageFor = async (company: FacetItem): Promise<boolean> => {
+    const data = withImageDefaults(creativeDataRef.current);
+    const { cfg, ownsBase, needsBase } = imageGenerationFor(data, company.id);
+    if (needsBase) {
       if (cfg.imageMode === 'upload') {
         reportError(`compose:${company.id}`, `Envie uma imagem-base antes de gerar para ${company.label}.`);
         return false;
@@ -811,13 +855,53 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
     return composeOverlayFor(company);
   };
 
+  // Cobrança: cada chamada de IA passa pelo saldo. A composição (textos e
+  // logos sobre a base) não usa IA e não custa nada.
+  const generateCopyFor = (company: FacetItem, brief?: BrandBrief) =>
+    charged(TEXT_CREDITS, () => ({
+      action: 'LINKEDIN_AD_TEXT', label: `Texto do anúncio · ${company.label}`, meta: { company: company.label },
+    }), () => generateCopyForRaw(company, brief), false);
+
+  const generateTemplateCopy = () =>
+    charged(TEXT_CREDITS, () => ({
+      action: 'LINKEDIN_AD_TEXT', label: 'Texto do anúncio · template global',
+    }), () => generateTemplateCopyRaw(), false);
+
+  const generateBaseImageFor = (company?: FacetItem | null, retry?: () => void): Promise<string | null> => {
+    const q = creativeDataRef.current?.imageQuality ?? DEFAULT_QUALITY;
+    return charged(IMAGE_QUALITY[q].credits, () => ({
+      action: 'LINKEDIN_AD_IMAGE',
+      label: `Imagem do anúncio (${IMAGE_QUALITY[q].label}) · ${company?.label ?? 'template global'}`,
+      meta: { quality: q, model: IMAGE_QUALITY[q].model, company: company?.label },
+    }), () => generateBaseImageForRaw(company, retry), null);
+  };
+
+  // ----------------- Custo antes do clique -----------------
+  const imagesFor = (list: FacetItem[]) => {
+    const data = withImageDefaults(creativeDataRef.current);
+    let count = 0;
+    let sharedDone = false;
+    for (const c of list) {
+      const plan = imageGenerationFor(data, c.id);
+      if (!plan.generatesBase) continue;
+      if (plan.ownsBase) count += 1;
+      else if (!sharedDone) { count += 1; sharedDone = true; }
+    }
+    return count;
+  };
+  const companyImageCost = (company: FacetItem) => imagesFor([company]) * imageCredits;
+  const companyAllCost = (company: FacetItem) => TEXT_CREDITS + companyImageCost(company);
+  const bulkCost = (skipCopyIds: Set<string> = new Set()) =>
+    companies.filter((c) => !skipCopyIds.has(c.id)).length * TEXT_CREDITS + imagesFor(companies) * imageCredits;
+
   const generateAllFor = async (company: FacetItem) => {
     // Sequential: generateImageFor may auto-create the base image first,
     // and we want any thrown errors to abort cleanly. Brief is generated
     // implicitly by generateCopyFor when missing. Uma falha no texto não
     // impede a imagem: o texto anterior fica, e o aviso fica na tela.
-    await generateCopyFor(company);
-    await generateImageFor(company);
+    const copyOk = await generateCopyFor(company);
+    const imageOk = await generateImageFor(company);
+    return copyOk && imageOk;
   };
 
   // Um texto da empresa é "do usuário" quando não está vazio e difere tanto do
@@ -926,19 +1010,39 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
     setBulkConfirm(null);
     const skipCopy = new Set(keepEdited ? companies.filter(isCopyUserEdited).map((c) => c.id) : []);
     setBulkProgress({ done: 0, total: companies.length });
+    setBulkSummary(null);
     let done = 0;
+    const failed: string[] = [];
     // Run sequentially to avoid hammering the Gemini API
     for (const company of companies) {
-      if (skipCopy.has(company.id)) await generateImageFor(company);
-      else await generateAllFor(company);
+      const ok = skipCopy.has(company.id)
+        ? await generateImageFor(company)
+        : await generateAllFor(company);
+      if (!ok) failed.push(company.label);
       done += 1;
       setBulkProgress({ done, total: companies.length });
     }
     setBulkProgress(null);
+    setBulkSummary({ total: companies.length, failed });
   };
 
   const generateForAllCompanies = async () => {
     if (!checkInputs('all', null)) return;
+    // Custo antes de tudo: sem saldo, nem começa; acima de 100 créditos numa
+    // ação só, pergunta.
+    const cost = bulkCost();
+    if (cost > balance) {
+      setCreditShortfall({ required: cost, available: balance });
+      return;
+    }
+    if (cost > CONFIRM_ABOVE) {
+      setCostConfirm({ cost, proceed: () => { void continueBulkGeneration(); } });
+      return;
+    }
+    await continueBulkGeneration();
+  };
+
+  const continueBulkGeneration = async () => {
     // Gerar nunca descarta em silêncio o que o usuário escreveu: havendo
     // texto editado, pergunta antes (inline, sem window.confirm).
     const editedIds = companies.filter(isCopyUserEdited).map((c) => c.id);
@@ -1241,6 +1345,19 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={goBuyCredits}
+              title={`Franquia do plano ${PLANS[credits.plan].label}: ${formatCredits(credits.planCredits)} · Comprados: ${formatCredits(credits.purchased)}. Clique para ver o uso ou comprar créditos.`}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                planUsage(credits) >= WARN_AT && balance < CONFIRM_ABOVE * 2
+                  ? 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Coins className="w-3.5 h-3.5 text-[#FF5F39]" />
+              {formatCredits(balance)} créditos
+            </button>
             {bulkProgress && (
               <div className="flex items-center gap-2 px-3 py-1.5 bg-[#FFF1ED] rounded-lg text-xs text-[#E54A26]">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1252,13 +1369,16 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                 company. Per-block buttons live in each card's own header. */}
             {!isTemplate && editingCompany && (
               <button
-                disabled={!!(aiBriefLoading[editingCompany.id] || aiCopyLoading[editingCompany.id] || aiImageLoading[editingCompany.id])}
+                disabled={!!(aiBriefLoading[editingCompany.id] || aiCopyLoading[editingCompany.id] || aiImageLoading[editingCompany.id]) || companyAllCost(editingCompany) > balance}
                 onClick={() => requestCopy(editingCompany, true)}
                 className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg bg-[#FF5F39] hover:bg-[#E54A26] text-white shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                title={`Gerar texto e imagem para ${editingCompany.label}`}
+                title={companyAllCost(editingCompany) > balance
+                  ? `Saldo insuficiente: custa ${companyAllCost(editingCompany)} créditos`
+                  : `Gerar texto e imagem para ${editingCompany.label}`}
               >
                 <Wand2 className="w-3.5 h-3.5" />
                 Gerar texto + imagem
+                <CostTag credits={companyAllCost(editingCompany)} />
               </button>
             )}
             {isTemplate && companies.length > 0 && (
@@ -1266,10 +1386,13 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                 disabled={bulkProgress !== null || bulkConfirm !== null}
                 onClick={generateForAllCompanies}
                 className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg bg-gradient-to-r from-[#FF5F39] to-violet-600 hover:from-[#E54A26] hover:to-violet-700 text-white shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                title={`Gerar texto e imagem para as ${companies.length} empresas`}
+                title={companies.length === 1
+                  ? `Gerar texto e imagem para ${companies[0].label}`
+                  : `Gerar texto e imagem para as ${plural(companies.length, 'empresa')}`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                Gerar para todas ({companies.length})
+                {companies.length === 1 ? 'Gerar para a empresa' : `Gerar para todas (${companies.length})`}
+                <CostTag credits={bulkCost()} />
               </button>
             )}
           </div>
@@ -1334,6 +1457,79 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
             <span className="flex-1">
               Arte desatualizada em {joinPt(staleCompanies.map((c) => c.label))}: gere a imagem de novo antes de publicar.
             </span>
+          </div>
+        )}
+
+        {/* Sem saldo: a ação não roda e nada é cobrado. Duas saídas, como no
+            resto do produto: comprar pacote ou mudar de plano. */}
+        {creditShortfall && (
+          <div role="alert" className="px-6 py-2.5 bg-red-50 border-b border-red-100 text-xs text-red-700 flex flex-wrap items-center gap-2">
+            <Coins className="w-3.5 h-3.5 shrink-0" />
+            <span className="flex-1 min-w-[200px]">
+              Créditos insuficientes: esta geração custa {formatCredits(creditShortfall.required)} e você tem {formatCredits(creditShortfall.available)}. Nada foi cobrado.
+            </span>
+            <button
+              onClick={() => { setCreditShortfall(null); goBuyCredits(); }}
+              className="px-3 py-1.5 rounded-lg bg-[#FF5F39] hover:bg-[#E54A26] font-semibold text-white"
+            >
+              Comprar créditos
+            </button>
+            <button onClick={() => setCreditShortfall(null)} aria-label="Fechar aviso" className="text-red-500 hover:text-red-700">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {costConfirm && (
+          <div role="alert" className="px-6 py-3 bg-amber-50 border-b border-amber-100 text-xs text-amber-900 flex flex-wrap items-center gap-2">
+            <Coins className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+            <span className="flex-1 min-w-[200px]">
+              Esta geração usa até <strong>{formatCredits(costConfirm.cost)} créditos</strong> ({IMAGE_QUALITY[quality].label} para as imagens). Seu saldo é {formatCredits(balance)}. Se alguma geração falhar, o crédito volta.
+            </span>
+            <button
+              onClick={() => { const go = costConfirm.proceed; setCostConfirm(null); go(); }}
+              className="px-3 py-1.5 rounded-lg bg-[#FF5F39] hover:bg-[#E54A26] font-semibold text-white"
+            >
+              Gerar ({formatCredits(costConfirm.cost)} créditos)
+            </button>
+            <button
+              onClick={() => setCostConfirm(null)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-amber-200 font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+
+        {planUsage(credits) >= WARN_AT && !creditShortfall && (
+          <div className="px-6 py-2 bg-amber-50 border-b border-amber-100 text-[11px] text-amber-900 flex items-center gap-2">
+            <Coins className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+            <span className="flex-1">
+              {credits.planCredits === 0
+                ? `A franquia do plano ${PLANS[credits.plan].label} acabou neste ciclo. As próximas gerações usam os créditos comprados (${formatCredits(credits.purchased)}).`
+                : `Você já usou ${Math.round(planUsage(credits) * 100)}% da franquia do plano ${PLANS[credits.plan].label} neste ciclo.`}
+            </span>
+            <button onClick={goBuyCredits} className="font-semibold underline hover:no-underline">Ver créditos</button>
+          </div>
+        )}
+
+        {bulkSummary && (
+          <div role="status" className={`px-6 py-2.5 border-b text-xs flex items-center gap-2 ${
+            bulkSummary.failed.length ? 'bg-amber-50 border-amber-100 text-amber-900' : 'bg-emerald-50 border-emerald-100 text-emerald-800'
+          }`}>
+            {bulkSummary.failed.length
+              ? <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+              : <Sparkles className="w-3.5 h-3.5 shrink-0" />}
+            <span className="flex-1">
+              {bulkSummary.failed.length === 0
+                ? (bulkSummary.total === 1 ? 'Texto e imagem gerados.' : `Texto e imagem gerados para as ${bulkSummary.total} empresas.`)
+                : bulkSummary.failed.length === bulkSummary.total
+                  ? `Nenhuma empresa foi gerada. Falharam: ${joinPt(bulkSummary.failed)}. O crédito das gerações que falharam voltou para o saldo.`
+                  : `${bulkSummary.total - bulkSummary.failed.length} de ${bulkSummary.total} empresas geradas. Falharam: ${joinPt(bulkSummary.failed)}. O crédito das gerações que falharam voltou para o saldo.`}
+            </span>
+            <button onClick={() => setBulkSummary(null)} aria-label="Fechar aviso" className="opacity-70 hover:opacity-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -1428,6 +1624,8 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                     label="Gerar texto"
                     onClick={requestTemplateCopy}
                     loading={templateCopyLoading}
+                    cost={TEXT_CREDITS}
+                    disabled={TEXT_CREDITS > balance}
                     title={noVoice
                       ? 'Defina o tom de voz no passo Marca primeiro'
                       : 'Escreve a copy do template já com {{company.name}}'}
@@ -1437,6 +1635,8 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                     label="Gerar texto"
                     onClick={() => requestCopy(editingCompany, false)}
                     loading={!!aiCopyLoading[editingCompany.id]}
+                    cost={TEXT_CREDITS}
+                    disabled={TEXT_CREDITS > balance}
                     title={noVoice
                       ? 'Defina o tom de voz no passo Marca primeiro'
                       : `Gerar texto para ${editingCompany.label}`}
@@ -1710,8 +1910,49 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                   botão de gerar pertence ao passo que ele conclui. Só existe
                   quando há o que gerar — template em modo IA, ou a composição
                   de uma empresa. */}
+              {/* Qualidade da imagem: o modelo e o preço mudam, o prompt é o
+                  mesmo. Vale para a campanha toda e só para as próximas
+                  gerações; as imagens já geradas ficam como estão. */}
+              {imageCfg.imageMode === 'ai' && (
+                <div className="mt-3">
+                  <div className="flex items-baseline justify-between mb-1">
+                    <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wide">Qualidade da imagem</span>
+                    <span className="text-[10px] text-slate-400">por imagem gerada</span>
+                  </div>
+                  <div role="radiogroup" aria-label="Qualidade da imagem" className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
+                    {QUALITY_ORDER.map((q) => {
+                      const opt = IMAGE_QUALITY[q];
+                      const active = q === quality;
+                      return (
+                        <button
+                          key={q}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => updateCreative({ imageQuality: q })}
+                          title={opt.hint}
+                          className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-md text-[11px] transition-colors ${
+                            active ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500 hover:text-slate-700'
+                          }`}
+                        >
+                          <span className="font-bold">{opt.label}</span>
+                          <span className={`flex items-center gap-0.5 text-[10px] ${active ? 'text-[#E54A26]' : ''}`}>
+                            <Coins className="w-2.5 h-2.5" /> {opt.credits} créditos
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+                    {IMAGE_QUALITY[quality].hint}.{quality === 'low' && ' O acabamento é simples e pode sair texto torto.'} Trocar a qualidade não muda as imagens já geradas.
+                  </p>
+                </div>
+              )}
+
               {(imageCfg.imageMode === 'ai' || editingCompany) && (() => {
                 const generating = editingCompany ? !!aiImageLoading[editingCompany.id] : baseImageLoading;
+                const cost = editingCompany ? companyImageCost(editingCompany) : imageCredits;
+                const short = cost > balance;
                 // Sem imagem-base o botão continua clicável: o clique explica o
                 // que falta e leva até lá, em vez de um disabled mudo.
                 const blocked = !!editingCompany && needsBaseImage;
@@ -1719,8 +1960,10 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                   <button
                     type="button"
                     onClick={() => requestImage(editingCompany)}
-                    disabled={generating}
-                    title={blocked
+                    disabled={generating || short}
+                    title={short
+                      ? `Saldo insuficiente: custa ${cost} créditos`
+                      : blocked
                       ? 'Envie uma imagem-base primeiro'
                       : editingCompany
                         ? `Compor a imagem para ${editingCompany.label}`
@@ -1730,6 +1973,8 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                     className={`mt-3 w-full flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-colors ${
                       generating
                         ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                        : short
+                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
                         : blocked
                           ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           : 'bg-[#FF5F39] hover:bg-[#E54A26] text-white shadow-sm'
@@ -1743,6 +1988,7 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                       : imageCfg.aiTexts
                         ? 'Gerar criativo com IA'
                         : 'Gerar imagem com IA'}
+                    <CostTag credits={cost} />
                   </button>
                 );
               })()}
@@ -2402,8 +2648,9 @@ function SectionCard({ index, title, summary, open, onToggle, action, children }
   );
 }
 
-function CardAction({ label, onClick, loading, disabled, title, icon }: {
+function CardAction({ label, onClick, loading, disabled, title, icon, cost }: {
   label: string;
+  cost?: number;
   onClick: () => void;
   loading?: boolean;
   disabled?: boolean;
@@ -2419,7 +2666,22 @@ function CardAction({ label, onClick, loading, disabled, title, icon }: {
     >
       {loading ? <Loader2 className="w-3 h-3 animate-spin" /> : (icon ?? <Sparkles className="w-3 h-3" />)}
       {label}
+      {cost ? <CostTag credits={cost} /> : null}
     </button>
+  );
+}
+
+// Custo em créditos colado ao rótulo do botão: o usuário vê quanto vai gastar
+// antes do clique. Zero (só compor textos e logos) não mostra nada. Fica fora
+// do nome acessível do botão: o custo também está no `title` e no aviso de
+// confirmação.
+function CostTag({ credits }: { credits: number }) {
+  if (!credits) return null;
+  return (
+    <span aria-hidden="true" title={`${credits} créditos`} className="inline-flex items-center gap-0.5 pl-1.5 ml-0.5 border-l border-current/30 font-semibold opacity-90">
+      <Coins className="w-3 h-3" />
+      {credits.toLocaleString('pt-BR')}
+    </span>
   );
 }
 

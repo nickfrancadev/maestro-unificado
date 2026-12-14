@@ -28,6 +28,7 @@ import { LandingPageAnalytics } from "./landingPages/analytics/LandingPageAnalyt
 import { SettingsLayout, SettingsPlaceholder } from "./settings/SettingsLayout";
 import { NotificationsSettings } from "./settings/NotificationsSettings";
 import { McpSettings } from "./settings/McpSettings";
+import { SubscriptionSettings } from "./settings/SubscriptionSettings";
 
 function PlaysRoute() {
   const navigate = useNavigate();
@@ -124,7 +125,7 @@ export default function App() {
             <Route path="integracoes" element={<Integrations />} />
             <Route path="mcp" element={<McpSettings />} />
             <Route path="tags" element={<SettingsPlaceholder title="Gestão de tags" />} />
-            <Route path="assinatura" element={<SettingsPlaceholder title="Gerenciar Assinatura" />} />
+            <Route path="assinatura" element={<SubscriptionSettings />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
