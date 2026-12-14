@@ -27,6 +27,8 @@ export interface CampaignObjective {
   costLabel: string;
   /** O que o texto do anúncio precisa provocar, para o prompt da IA. */
   copyGoal: string;
+  /** Fora do seletor: o assistente ainda não envia o formato que ele exige. */
+  hidden?: boolean;
 }
 
 export const DEFAULT_OBJECTIVE = "brand_awareness";
@@ -71,6 +73,9 @@ export const CAMPAIGN_OBJECTIVES: Record<string, CampaignObjective> = {
     description: "Otimiza para reproduções de vídeo.",
     costLabel: "Cobra por visualização de vídeo (CPV)",
     copyGoal: "Fazer a pessoa assistir ao vídeo: desperte curiosidade pelo que ele mostra.",
+    // O passo Criativo só aceita imagem; SINGLE_VIDEO sem vídeo seria recusado
+    // pelo LinkedIn na publicação.
+    hidden: true,
   },
 };
 

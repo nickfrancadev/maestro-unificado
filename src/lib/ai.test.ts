@@ -14,6 +14,9 @@ const SAMPLES: Array<{ headline: string; bodyText: string; target: string; tpl: 
   { headline: 'Oi %FIRSTNAME%', bodyText: 'Texto [Empresa]', target: 'Stone', tpl: false },
   { headline: 'Se preferir, posso gerar outra', bodyText: '1. **Headline**', target: 'Stone', tpl: false },
   { headline: 'a'.repeat(201), bodyText: 'b'.repeat(601), target: 'Stone', tpl: false },
+  { headline: 'iFood transforma contas enterprise em resultados', bodyText: 'Saiba mais.', target: 'iFood', tpl: false },
+  { headline: 'Para o time do iFood: contas enterprise com resultado', bodyText: 'iFood, transforme sua carteira.', target: 'iFood', tpl: false },
+  { headline: '{{company.name}} já acelera o pipeline', bodyText: 'Texto', target: '{{company.name}}', tpl: true },
 ];
 
 describe('copyProblems — paridade tela ↔ servidor', () => {

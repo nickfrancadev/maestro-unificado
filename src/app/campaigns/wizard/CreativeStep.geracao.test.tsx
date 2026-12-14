@@ -62,7 +62,7 @@ describe('CreativeStep — botões de geração por bloco', () => {
     openCard('Imagem');
     expect(screen.getByText(/Clique ou arraste a imagem-base/)).toBeInTheDocument();
     // Header carrega a ação do nível inteiro.
-    expect(screen.getByRole('button', { name: /Gerar para todas \(1\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Gerar para a empresa/ })).toBeInTheDocument();
     // ...e não a ação de uma empresa só.
     expect(screen.queryByRole('button', { name: /Gerar texto \+ imagem/ })).not.toBeInTheDocument();
   });
