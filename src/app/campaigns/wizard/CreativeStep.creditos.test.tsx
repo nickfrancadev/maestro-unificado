@@ -20,6 +20,7 @@ vi.mock('@/lib/ai', async (orig) => ({
   generateBaseImage: vi.fn().mockResolvedValue({ success: true, url: 'https://x/base.png', filename: 'base.png', model: 'gemini-3-pro-image-preview' }),
   generateCopy: vi.fn().mockResolvedValue({ headline: 'ABM sem planilha para o Nubank', bodyText: 'Menos retrabalho. Mais contas certas.' }),
   fetchBrandBrief: vi.fn().mockResolvedValue(null),
+  composeLogoOverlay: vi.fn().mockResolvedValue({ success: true, url: 'https://x/final.png', filename: 'final.png' }),
 }));
 
 const targeting = {
@@ -112,5 +113,24 @@ describe('CreativeStep — créditos e qualidade da imagem', () => {
     expect(screen.getByRole('button', { name: 'Comprar créditos' })).toBeInTheDocument();
     expect(ai.generateCopy).not.toHaveBeenCalled();
     expect(getCredits().planCredits).toBe(1);
+  });
+
+  it('empresa com base própria: "Gerar imagem" refaz a base com o prompt e a qualidade atuais', async () => {
+    __resetCreditsForTests(wallet({}));
+    renderStep({
+      imageMode: 'ai',
+      imageQuality: 'high',
+      overrides: {
+        c1: { imageMode: 'ai', baseImageUrl: 'https://x/antiga.png', baseImageSource: 'ai', basePrompt: 'ilustração realista de uma orquestra' },
+      },
+    });
+    goTo(/Nubank/);
+    openCard('Imagem');
+    fireEvent.click(screen.getByRole('button', { name: /^Gerar imagem$/ }));
+
+    await waitFor(() => expect(ai.generateBaseImage).toHaveBeenCalledWith(
+      expect.objectContaining({ quality: 'high', prompt_brief: 'ilustração realista de uma orquestra' }),
+    ));
+    await waitFor(() => expect(getCredits().planCredits).toBe(970));
   });
 });
