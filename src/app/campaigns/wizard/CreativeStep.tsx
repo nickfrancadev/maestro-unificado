@@ -841,16 +841,20 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
 
   // Single per-company image pipeline: ensure a base image exists (generating
   // one with IA if needed) and then compose the per-company overlay on top.
-  const generateImageFor = async (company: FacetItem): Promise<boolean> => {
+  // `newBase`: o usuário pediu imagem nova (botão "Gerar imagem" ou "Gerar
+  // texto + imagem"). Para quem tem base própria em modo IA, a base é refeita
+  // com o prompt e a qualidade atuais; antes, uma base já existente só ganhava
+  // textos e logos de novo e o prompt editado era ignorado.
+  const generateImageFor = async (company: FacetItem, newBase = false): Promise<boolean> => {
     const data = withImageDefaults(creativeDataRef.current);
     const { cfg, ownsBase, needsBase } = imageGenerationFor(data, company.id);
-    if (needsBase) {
+    if (needsBase || (newBase && cfg.imageMode === 'ai' && ownsBase)) {
       if (cfg.imageMode === 'upload') {
         reportError(`compose:${company.id}`, `Envie uma imagem-base antes de gerar para ${company.label}.`);
         return false;
       }
-      const newBase = await generateBaseImageFor(ownsBase ? company : null, () => requestImage(company));
-      if (!newBase) return false;
+      const generated = await generateBaseImageFor(ownsBase ? company : null, () => requestImage(company, true));
+      if (!generated) return false;
     }
     return composeOverlayFor(company);
   };
@@ -889,18 +893,21 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
     }
     return count;
   };
-  const companyImageCost = (company: FacetItem) => imagesFor([company]) * imageCredits;
+  const companyImageCost = (company: FacetItem) => {
+    const plan = imageGenerationFor(withImageDefaults(creativeDataRef.current), company.id);
+    return (plan.generatesBase || (plan.cfg.imageMode === 'ai' && plan.ownsBase)) ? imageCredits : 0;
+  };
   const companyAllCost = (company: FacetItem) => TEXT_CREDITS + companyImageCost(company);
   const bulkCost = (skipCopyIds: Set<string> = new Set()) =>
     companies.filter((c) => !skipCopyIds.has(c.id)).length * TEXT_CREDITS + imagesFor(companies) * imageCredits;
 
-  const generateAllFor = async (company: FacetItem) => {
+  const generateAllFor = async (company: FacetItem, newBase = false) => {
     // Sequential: generateImageFor may auto-create the base image first,
     // and we want any thrown errors to abort cleanly. Brief is generated
     // implicitly by generateCopyFor when missing. Uma falha no texto não
     // impede a imagem: o texto anterior fica, e o aviso fica na tela.
     const copyOk = await generateCopyFor(company);
-    const imageOk = await generateImageFor(company);
+    const imageOk = await generateImageFor(company, newBase);
     return copyOk && imageOk;
   };
 
@@ -971,7 +978,7 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
       setCopyConfirm({ target: company.id, withImage });
       return;
     }
-    void (withImage ? generateAllFor(company) : generateCopyFor(company));
+    void (withImage ? generateAllFor(company, true) : generateCopyFor(company));
   };
 
   const requestTemplateCopy = () => {
@@ -995,13 +1002,15 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
     }
     const company = companies.find((c) => c.id === pending.target);
     if (!company) return;
-    if (replace) void (pending.withImage ? generateAllFor(company) : generateCopyFor(company));
-    else if (pending.withImage) void generateImageFor(company);
+    if (replace) void (pending.withImage ? generateAllFor(company, true) : generateCopyFor(company));
+    else if (pending.withImage) void generateImageFor(company, true);
   };
 
-  const requestImage = (company: FacetItem | null) => {
+  // `newBase` só vem do botão "Gerar imagem": os avisos de arte desatualizada
+  // e o "Tentar de novo" da composição só reaplicam textos e logos.
+  const requestImage = (company: FacetItem | null, newBase = false) => {
     if (!checkInputs('image', company)) return;
-    void (company ? generateImageFor(company) : generateBaseImageFor(null));
+    void (company ? generateImageFor(company, newBase) : generateBaseImageFor(null));
   };
 
   // `keepEdited`: empresas com texto do usuário recebem só a imagem; o texto
@@ -1959,7 +1968,7 @@ export function CreativeStep({ selectedAccounts, targetingData, creativeData, on
                 return (
                   <button
                     type="button"
-                    onClick={() => requestImage(editingCompany)}
+                    onClick={() => requestImage(editingCompany, true)}
                     disabled={generating || short}
                     title={short
                       ? `Saldo insuficiente: custa ${cost} créditos`

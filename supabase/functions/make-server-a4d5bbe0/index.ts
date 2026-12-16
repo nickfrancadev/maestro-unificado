@@ -3510,9 +3510,11 @@ ${textRule}
 ${BASE_IMAGE_GUARDRAILS}
 
 ${client_brand_context ? `Advertiser brand context (the company running the ads; use it for mood only, never write its name): ${client_brand_context}` : ""}
-${prompt_brief ? `Specific direction for this image: ${prompt_brief}` : ""}
+${prompt_brief
+  ? `Specific direction for this image (it comes from the user and WINS over the default style below): ${prompt_brief}
 
-${styleDirective}`;
+Default style, only where the direction above does not say otherwise (if it asks for an illustration, 3D, a drawing or any other style, follow it and ignore this): ${styleDirective}`
+  : styleDirective}`;
 
     const generated = await callGeminiImageCompose(prompt, [], model);
 
